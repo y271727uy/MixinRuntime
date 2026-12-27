@@ -1,2 +1,52 @@
 Wiki: https://deepwiki.com/yiyuyan/MixinRuntime
 Modrinth: https://modrinth.com/mod/mixinruntime
+
+NeoForge 1.21 development (Java 21)
+---------------------------------
+Use the existing Gradle installation/cache on D:. Do not download another Gradle
+or move GRADLE_USER_HOME to C:.
+
+PowerShell:
+    $env:GRADLE_USER_HOME = 'D:\document\dev\gradle\.gradle'
+    $env:JAVA_HOME = 'D:\java\jdk21'
+    .\gradlew.bat --no-daemon compileJava
+    .\gradlew.bat --no-daemon check
+    .\gradlew.bat --no-daemon runRuntimeSmoke
+
+check includes standalone JVM/bytecode regression checks. runRuntimeSmoke loads
+only the main mod and an isolated test mod in build/neo1.21fix-verification/server.
+It tests runtime config registration, repeated redefinition, and late stock Mixin
+agent attachment. The task requires a fresh success marker, so a game startup
+failure cannot pass just because Minecraft returns exit code zero. The isolated
+test JVM exits immediately after its assertions, before server/world startup;
+development launchers can bypass the EULA gate. The task does not accept the EULA.
+Test code is not packaged in the mod.
+
+Runtime mixins
+--------------
+Use MixinUtils.reapplyMixinConfigs(configResourceName) to register/reapply a config.
+The getMixins(String) entry point is retained for 1.20.1 callers. Side/plugin
+selection follows Mixin's native configuration lifecycle. Mixin classes are read
+as bytecode, not initialized through Class.forName. Unloaded targets are left to
+the normal game transformation pipeline.
+
+The default runtime agent records original target bytecode; it does not install a
+second global mixin-redefinition hook. Existing or later attached stock Mixin
+agents are detected from the live transformer registry and skipped during raw
+baseline capture. Only one pipeline applies mixins for each redefinition.
+
+This branch does not redirect every ModuleClassLoader through the game loader.
+Normal Mixin invalid-class and reentry guards remain enabled. Runtime calls must
+be made outside transformation callbacks. Plugins must not block on other class
+loading threads from Mixin prepare/target callbacks; those callbacks still follow
+Mixin's native processor synchronization.
+
+A normal JVM supports method-body replacement, not arbitrary structural changes
+(fields/methods/interfaces/inheritance). Structural hot swap needs a supporting JVM
+or a restart. Targets loaded before the bytecode recorder with no known original
+baseline are rejected rather than risking applying mixins twice. A configuration
+that fails partway through preparation requires a restart: Mixin caches partially
+prepared objects and retrying them cannot safely be treated as success.
+
+Bytecode export/decompilation and verbose diagnostics are opt-in:
+    -Dmixinruntime.debug=true

@@ -250,20 +250,21 @@ public class UnsafeUtils {
 
     public static void loadAgent(String path) {
         try {
+            File agent = new File(path).getAbsoluteFile();
+            if (!agent.isFile()) {
+                throw new IllegalArgumentException("Agent JAR does not exist: " + agent);
+            }
             openAttachModule();
             enableSelfAttach();
-            String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-            VirtualMachine vm = VirtualMachine.attach(pid);
-            if (path.startsWith("/") && !FileSystems.getDefault().getSeparator().equals("/")) {
-                path = path.substring(1);
+            VirtualMachine vm = VirtualMachine.attach(Long.toString(ProcessHandle.current().pid()));
+            try {
+                vm.loadAgent(agent.getPath());
+            } finally {
+                vm.detach();
             }
-
-            vm.loadAgent(path);
-            vm.detach();
-        } catch (Exception var3) {
-            var3.printStackTrace();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to attach MixinRuntime agent: " + path, e);
         }
-
     }
 
 

@@ -1,8 +1,6 @@
 package cn.ksmcbrigade.mr.utils.mixin;
 
-import cn.ksmcbrigade.mr.utils.InstUtils;
 import org.objectweb.asm.tree.ClassNode;
-import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
 import org.spongepowered.asm.transformers.TreeTransformer;
 import org.spongepowered.tools.agent.MixinAgent;
@@ -31,14 +29,17 @@ public class MixinTransformerUtils {
     }
 
     public static byte[] transform(IMixinTransformer transformer,Instrumentation inst,Class<?> clazz) throws UnmodifiableClassException {
-        try {
-            return transformer.transformClassBytes(clazz.getName(),clazz.getName(), InstUtils.getClassBytes(inst,clazz));
-        } catch (Throwable e) {
-            try {
-                return InstUtils.getClassBytes(inst,clazz);
-            } catch (UnmodifiableClassException ex) {
-                return null;
-            }
+        java.util.Objects.requireNonNull(inst, "Instrumentation is not available");
+        if (!inst.isModifiableClass(clazz)) throw new UnmodifiableClassException(clazz.getName());
+        Object processor = java.util.Objects.requireNonNull(MixinProcessorUtils.getProcessor(transformer));
+        if (Thread.holdsLock(processor)) {
+            throw new IllegalStateException("Cannot reapply a mixin from a transformation callback");
+        }
+        byte[] original = MixinAgentUtils.getOriginalTargetBytecode(clazz);
+        synchronized (processor) {
+            return java.util.Objects.requireNonNull(
+                    transformer.transformClassBytes(clazz.getName(), clazz.getName(), original),
+                    "Mixin returned no bytecode for " + clazz.getName());
         }
     }
 
@@ -51,29 +52,19 @@ public class MixinTransformerUtils {
     }
 
     public static byte[] transformDirect(Instrumentation inst,IMixinTransformer transformer, Class<?> clazz) throws UnmodifiableClassException, InvocationTargetException, IllegalAccessException, NoSuchMethodException {
-        String name = clazz.getName().replace(".","/");
-        return transformClassBytesDirect(transformer,name,name, InstUtils.getClassBytes(inst,clazz));
+        return transform(transformer, inst, clazz);
     }
 
     public static byte[] transformClassBytesDirect(IMixinTransformer transformer,
                                                    String name, String transformedName, byte[] basicClass) throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {
-        if (transformedName == null) {
-            return basicClass;
-        }
-
-        MixinEnvironment environment = MixinEnvironment.getCurrentEnvironment();
-
-        if (basicClass == null) {
-            return transformer.generateClass(environment, transformedName);
-        }
-
-        return transformClassBytesDirect(transformer, transformedName, basicClass);
+        if (transformedName == null) return basicClass;
+        return transformer.transformClassBytes(name == null ? null : name.replace('/', '.'),
+                transformedName.replace('/', '.'), basicClass);
     }
 
     public static byte[] transformClassBytesDirect(IMixinTransformer transformer,
                                                    String name, byte[] classBytes) throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {
-        ClassNode classNode = readClass(transformer,name, classBytes);
-        return writeClass(transformer,classNode);
+        return transformClassBytesDirect(transformer, name, name, classBytes);
     }
 
     public static ClassNode readClass(IMixinTransformer transformer,String name,byte[] classBytes) throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {

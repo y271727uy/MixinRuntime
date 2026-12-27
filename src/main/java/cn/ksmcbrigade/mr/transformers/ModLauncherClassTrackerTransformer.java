@@ -1,68 +1,60 @@
 package cn.ksmcbrigade.mr.transformers;
 
-import org.objectweb.asm.*;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.*;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
 
 public class ModLauncherClassTrackerTransformer implements ClassFileTransformer {
+    public static final String PREPARING_THREAD_KEY = "cn.ksmcbrigade.mr.preparingConfigThread";
+    private static final String TARGET = "org/spongepowered/asm/service/modlauncher/ModLauncherClassTracker";
+    private volatile boolean transformed;
+
+    public boolean wasTransformed() {
+        return transformed;
+    }
+
     @Override
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                             ProtectionDomain protectionDomain, byte[] classfileBuffer) {
-        if (className != null && classfileBuffer != null &&
-                className.startsWith("org/spongepowered/asm/service/modlauncher/ModLauncherClassTracker")) {
+        if (!TARGET.equals(className) || classfileBuffer == null) return null;
 
-            System.out.println("[MixinRuntimeAgent] Fixing " + className);
-
-            try {
-                ClassReader reader = new ClassReader(classfileBuffer);
-                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-
-                ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
-                    @Override
-                    public MethodVisitor visitMethod(int access, String name, String descriptor,
-                                                     String signature, String[] exceptions) {
-                        if (name.equals("handlesClass") &&
-                                descriptor.equals("(Lorg/objectweb/asm/Type;ZLjava/lang/String;)Ljava/util/EnumSet;")) {
-
-                            System.out.println("[MixinRuntimeAgent] Replacing handlesClass method");
-
-                            MethodVisitor mv = cv.visitMethod(access, name, descriptor, signature, exceptions);
-                            mv.visitCode();
-                            mv.visitFieldInsn(Opcodes.GETSTATIC,
-                                    "org/spongepowered/asm/launch/Phases",
-                                    "AFTER_ONLY",
-                                    "Ljava/util/EnumSet;");
-                            mv.visitInsn(Opcodes.ARETURN);
-                            mv.visitMaxs(1, 4);
-                            mv.visitEnd();
-
-                            return null;
-                        }
-                        else if(name.equals("isClassLoaded")){
-                            System.out.println("[MixinRuntimeAgent] Replacing isClassLoaded method");
-
-                            MethodVisitor mv = cv.visitMethod(access, name, descriptor, signature, exceptions);
-                            mv.visitCode();
-                            mv.visitInsn(Opcodes.ICONST_0);
-                            mv.visitInsn(Opcodes.IRETURN);
-                            mv.visitMaxs(1, 1);
-                            mv.visitEnd();
-
-                            return null;
-                        }
-                        return super.visitMethod(access, name, descriptor, signature, exceptions);
-                    }
-                };
-
-                reader.accept(cv, ClassReader.EXPAND_FRAMES);
-                return writer.toByteArray();
-
-            } catch (Throwable e) {
-                System.err.println("[MixinRuntimeAgent] Error transforming class:");
-                e.printStackTrace();
+        ClassNode node = new ClassNode(Opcodes.ASM9);
+        new ClassReader(classfileBuffer).accept(node, ClassReader.EXPAND_FRAMES);
+        int matches = 0;
+        for (MethodNode method : node.methods) {
+            if (!method.name.equals("isClassLoaded") || !method.desc.equals("(Ljava/lang/String;)Z")) continue;
+            if ((method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+                throw new IllegalStateException("Unsupported ModLauncher class tracker method");
             }
+            matches++;
+            LabelNode original = new LabelNode();
+            InsnList prefix = new InsnList();
+            // Bootstrap-only calls: the service-layer class loader must not have
+            // to load a mod helper while it holds a class-loading lock.
+            prefix.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", false));
+            prefix.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/System", "getProperties", "()Ljava/util/Properties;", false));
+            prefix.add(new LdcInsnNode(PREPARING_THREAD_KEY));
+            prefix.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/Properties", "get", "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+            prefix.add(new JumpInsnNode(Opcodes.IF_ACMPNE, original));
+            prefix.add(new InsnNode(Opcodes.ICONST_0));
+            prefix.add(new InsnNode(Opcodes.IRETURN));
+            prefix.add(original);
+            prefix.add(new FrameNode(Opcodes.F_NEW, 2, new Object[]{TARGET, "java/lang/String"}, 0, new Object[0]));
+            method.instructions.insert(prefix);
         }
-        return classfileBuffer;
+        if (matches != 1) {
+            throw new IllegalStateException("Expected one ModLauncher isClassLoaded method, found " + matches);
+        }
+        // Keep the original stack map frames. COMPUTE_FRAMES would load classes
+        // from inside the transform callback and can invert class-loader locks.
+        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        node.accept(writer);
+        byte[] result = writer.toByteArray();
+        transformed = true;
+        return result;
     }
 }

@@ -3,75 +3,77 @@ package cn.ksmcbrigade.mr.mixin;
 import cn.ksmcbrigade.mr.Constants;
 import cn.ksmcbrigade.mr.utils.ModuleUtils;
 import cn.ksmcbrigade.mr.utils.UnsafeUtils;
-import cn.ksmcbrigade.mr.utils.InstUtils;
 import cn.ksmcbrigade.mr.utils.mixin.MixinAgentUtils;
 import cn.ksmcbrigade.mr.utils.mixin.MixinUtils;
 import cpw.mods.modlauncher.TransformingClassLoader;
-import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 import java.io.File;
-import java.util.Arrays;
+import java.io.InputStream;
+import java.lang.instrument.Instrumentation;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MixinRuntimePlugin implements IMixinConfigPlugin {
-
-    public static boolean loaded = false;
+    public static volatile boolean loaded;
+    private static final AtomicBoolean LOADING = new AtomicBoolean();
 
     @Override
     public void onLoad(String mixinPackage) {
-        if(loaded) return;
-
-        Constants.LOGGER.info("{} Loading...", MixinRuntimePlugin.class.getSimpleName());
-
-        if(MixinRuntimePlugin.class.getClassLoader() instanceof TransformingClassLoader loader)
-            System.getProperties().put("transforming_class_loader",loader);
-
-        try {
-            File agent = new File("MixinRuntimeAgent.jar");
-            FileUtils.writeByteArrayToFile(agent, IOUtils.toByteArray(Objects.requireNonNull(MixinRuntimePlugin.class.getResourceAsStream("/MixinRuntimeAgent-1.0.jar"))));
-            UnsafeUtils.loadAgent(agent.toString());
-        } catch (Throwable e) {
-            throw new RuntimeException("Failed to load the MixinRuntimeAgent.",e);
+        if (loaded) return;
+        if (!LOADING.compareAndSet(false, true)) {
+            throw new IllegalStateException("MixinRuntime initialization is already in progress");
         }
-
-        Constants.LOGGER.info("Opening modules...");
-        ModuleUtils.fixLwjglMixinAccess();
-        ModuleUtils.openAllModules();
-
         try {
+            Constants.LOGGER.info("{} Loading...", MixinRuntimePlugin.class.getSimpleName());
+            if (MixinRuntimePlugin.class.getClassLoader() instanceof TransformingClassLoader loader) {
+                System.getProperties().put("transforming_class_loader", loader);
+            }
+
+            if (MixinAgentUtils.getInst() == null && !(System.getProperties().get("inst") instanceof Instrumentation)) {
+                File agent = new File("MixinRuntimeAgent.jar").getAbsoluteFile();
+                try (InputStream input = Objects.requireNonNull(
+                        MixinRuntimePlugin.class.getResourceAsStream("/MixinRuntimeAgent-1.0.jar"), "Missing embedded agent JAR")) {
+                    Files.copy(input, agent.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                UnsafeUtils.loadAgent(agent.getPath());
+            }
+            Instrumentation inst = MixinAgentUtils.getInst();
+            if (inst == null && System.getProperties().get("inst") instanceof Instrumentation attached) inst = attached;
+            Objects.requireNonNull(inst, "Agent attachment did not provide Instrumentation");
+
+            // Open JDK reflection access to this module, not every module to every
+            // other module. Preserve NeoForge's normal module/class-loader graph.
+            ModuleUtils.openAllModulesToModule(MixinRuntimePlugin.class.getModule());
+            MixinUtils.fixClassLoader(inst);
             MixinAgentUtils.initAndEnableMixinAgent();
-            MixinUtils.fixClassLoader(Objects.requireNonNull(MixinAgentUtils.getInst()));
-            //MixinUtils.applyAllowEnhancedClassRedefinition();
-
-            Constants.LOGGER.debug("Transformers: {}",Arrays.toString(InstUtils.getTransformers(MixinAgentUtils.getInst(),true).toArray()));
-        } catch (Throwable e) {
-           e.printStackTrace();
+            loaded = true;
+            Constants.LOGGER.info("{} Loaded.", MixinRuntimePlugin.class.getSimpleName());
+        } catch (Exception | LinkageError e) {
+            throw new IllegalStateException("Failed to initialize MixinRuntime", e);
+        } finally {
+            LOADING.set(false);
         }
-
-        loaded = true;
-        Constants.LOGGER.info("{} Loaded.", MixinRuntimePlugin.class.getSimpleName());
     }
 
     @Override
     public String getRefMapperConfig() {
-        return "";
+        return null;
     }
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        System.out.println("[MixinPlugin] shouldApplyMixin: " + mixinClassName + " -> " + targetClassName);
         return true;
     }
 
     @Override
     public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {
-
     }
 
     @Override
@@ -81,11 +83,9 @@ public class MixinRuntimePlugin implements IMixinConfigPlugin {
 
     @Override
     public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
-
     }
 
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
-
     }
 }

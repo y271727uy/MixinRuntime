@@ -39,6 +39,18 @@ public class MixinConfigUtils {
         return UnsafeUtils.getFieldValue(iMixinConfig,"globalMixinList", Set.class);
     }
 
+    public static Set<String> getSelectedMixinList(IMixinConfig config) {
+        List<?> prepared = Objects.requireNonNull(
+                UnsafeUtils.getFieldValue(config, "mixins", List.class), "Missing prepared mixin list");
+        Set<String> names = new java.util.LinkedHashSet<>();
+        for (Object mixin : prepared) {
+            if (mixin instanceof org.spongepowered.asm.mixin.extensibility.IMixinInfo info) {
+                names.add(info.getClassName());
+            }
+        }
+        return names;
+    }
+
     public static void onSelect(IMixinConfig config) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {
         Method method = config.getClass().getDeclaredMethod("onSelect");
         method.setAccessible(true);

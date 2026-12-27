@@ -26,6 +26,36 @@ repositories {
 
 loom {
     silentMojangMappingsLicense()
+    runs {
+        runtimeSmoke {
+            server()
+            name 'MixinRuntime isolated server regression'
+            runDir 'build/neo1.21fix-verification/server'
+            source sourceSets.test
+            property 'mixinruntime.runtimeSmoke', 'true'
+            ideConfigGenerated false
+            mods {
+                main { sourceSet sourceSets.main }
+                runtimeChecks { sourceSet sourceSets.test }
+            }
+        }
+    }
+}
+
+tasks.matching { it.name == 'runRuntimeSmoke' }.configureEach {
+    dependsOn tasks.named('testClasses')
+    timeout = java.time.Duration.ofMinutes(3)
+    def successMarker = file('build/neo1.21fix-verification/server/runtime-smoke.ok')
+    doFirst {
+        if (successMarker.exists() && !successMarker.delete()) {
+            throw new GradleException('Cannot clear the previous runtime regression marker')
+        }
+    }
+    doLast {
+        if (!successMarker.isFile() || successMarker.getText('UTF-8').trim() != 'PASS') {
+            throw new GradleException('Runtime regression checks did not complete; inspect the isolated server log')
+        }
+    }
 }
 
 dependencies {
@@ -54,6 +84,23 @@ java {
 
 tasks.withType(JavaCompile).configureEach {
     it.options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+// Exercise the actual JVM instrumentation and patched Mixin bytecode without
+// starting Minecraft or adding a separate test framework dependency.
+tasks.register('runtimeRegressionTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks runtime mixin bytecode capture, class tracking and reapplication safety.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'cn.ksmcbrigade.mr.regression.RuntimeRegressionChecks'
+    jvmArgs "-javaagent:${file('src/main/resources/MixinRuntimeAgent-1.0.jar').absolutePath}"
+    timeout = java.time.Duration.ofSeconds(60)
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('runtimeRegressionTest')
 }
 
 // Configure Maven publishing.

@@ -1,65 +1,57 @@
 package cn.ksmcbrigade.mr.transformers.debug;
 
-import org.objectweb.asm.*;
-import java.lang.instrument.ClassFileTransformer;
-import java.security.ProtectionDomain;
+import cpw.mods.cl.ModuleClassLoader;
+import cpw.mods.modlauncher.TransformingClassLoader;
 
-public class ModuleClassLoaderTransformer implements ClassFileTransformer {
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Method;
+import java.security.ProtectionDomain;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Only forward declared parent-layer targets. Rewriting ModuleClassLoader itself made
+ * even Mixin's own dependencies enter ModLauncher under their class-loading locks.
+ */
+public final class ModuleClassLoaderTransformer implements ClassFileTransformer {
+    private final Set<String> targets = ConcurrentHashMap.newKeySet();
+    private final MethodHandle forward;
+    private final AtomicBoolean forwarding = new AtomicBoolean();
+
+    public ModuleClassLoaderTransformer(ClassLoader gameLoader) throws ReflectiveOperationException {
+        // Resolve on the Forge thread, before registering the transformer. No system
+        // loader bridge or global reference to the GAME loader is needed.
+        Class<?> owner = gameLoader instanceof TransformingClassLoader
+                ? TransformingClassLoader.class : gameLoader.getClass();
+        Method method = owner.getDeclaredMethod("maybeTransformClassBytes",
+                byte[].class, String.class, String.class);
+        method.setAccessible(true);
+        forward = MethodHandles.lookup().unreflect(method).bindTo(gameLoader);
+    }
+
+    public void addTargets(Set<String> names) {
+        for (String name : names) {
+            targets.add(name.replace('.', '/'));
+        }
+    }
 
     @Override
-    public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
-                            ProtectionDomain protectionDomain, byte[] classfileBuffer) {
-        if (className != null && classfileBuffer != null &&
-                className.equals("cpw/mods/cl/ModuleClassLoader")) {
-
-            System.out.println("[MixinRuntimeAgent] Patching ModuleClassLoader.maybeTransformClassBytes");
-
-            try {
-                ClassReader reader = new ClassReader(classfileBuffer);
-                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES);
-
-                ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
-                    @Override
-                    public MethodVisitor visitMethod(int access, String name, String descriptor,
-                                                     String signature, String[] exceptions) {
-                        if (name.equals("maybeTransformClassBytes") &&
-                                descriptor.equals("([BLjava/lang/String;Ljava/lang/String;)[B")) {
-
-                            System.out.println("[MixinRuntimeAgent] Replacing maybeTransformClassBytes method");
-
-                            MethodVisitor mv = cv.visitMethod(access, name, descriptor, signature, exceptions);
-                            mv.visitCode();
-
-                            mv.visitVarInsn(Opcodes.ALOAD, 1);
-                            mv.visitVarInsn(Opcodes.ALOAD, 2);
-                            mv.visitVarInsn(Opcodes.ALOAD, 3);
-
-                            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
-                                    "cn/ksmcbrigade/mr/utils/modlauncher/ModuleClassLoaderWrapper",
-                                    "maybeTransformClassBytes",
-                                    "([BLjava/lang/String;Ljava/lang/String;)[B",
-                                    false);
-
-                            mv.visitInsn(Opcodes.ARETURN);
-                            mv.visitMaxs(3, 4);
-                            mv.visitEnd();
-
-                            return null;
-                        }
-                        return super.visitMethod(access, name, descriptor, signature, exceptions);
-                    }
-                };
-
-                reader.accept(cv, ClassReader.EXPAND_FRAMES);
-                byte[] transformed = writer.toByteArray();
-                System.out.println("[MixinRuntimeAgent] ModuleClassLoader patched successfully");
-                return transformed;
-
-            } catch (Throwable e) {
-                System.err.println("[MixinRuntimeAgent] Error patching ModuleClassLoader:");
-                e.printStackTrace();
-            }
+    public byte[] transform(ClassLoader loader, String name, Class<?> redefined,
+                            ProtectionDomain domain, byte[] bytes) {
+        if (redefined != null || name == null || !targets.contains(name)
+                || !(loader instanceof ModuleClassLoader) || loader instanceof TransformingClassLoader) {
+            return null;
         }
-        return classfileBuffer;
+        if (!forwarding.compareAndSet(false, true)) return null;
+        try {
+            return (byte[]) forward.invokeExact(bytes, name.replace('/', '.'), "classloading");
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Cannot forward " + name, failure);
+        } finally {
+            forwarding.set(false);
+        }
     }
 }

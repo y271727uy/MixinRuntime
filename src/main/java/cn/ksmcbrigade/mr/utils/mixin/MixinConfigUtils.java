@@ -58,4 +58,11 @@ public class MixinConfigUtils {
         method.setAccessible(true);
         method.invoke(config,extensions);
     }
+
+    public static void postInitialise(IMixinConfig config, IExtensionRegistry extensions)
+            throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        Method method = config.getClass().getDeclaredMethod("postInitialise", Extensions.class);
+        method.setAccessible(true);
+        method.invoke(config, extensions);
+    }
 }

@@ -16,7 +16,9 @@ public class MixinProcessorTransformer implements ClassFileTransformer {
 
             try {
                 ClassReader reader = new ClassReader(classfileBuffer);
-                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES);
+                // The removed throw sequence has an empty input stack and the following
+                // branch target already has a frame. Avoid loading types to recompute it.
+                ClassWriter writer = new ClassWriter(reader, 0);
 
                 ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
                     @Override

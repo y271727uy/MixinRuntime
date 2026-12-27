@@ -11,7 +11,6 @@ import org.spongepowered.tools.agent.MixinAgent;
 
 import javax.annotation.Nullable;
 import java.lang.instrument.Instrumentation;
-import java.lang.management.ManagementFactory;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -31,7 +30,9 @@ public class MixinAgentUtils {
     }
 
     public static MixinAgent getFirstAgent(){
-        return getAgents().get(0);
+        List<MixinAgent> agents = getAgents();
+        if (agents.isEmpty()) throw new IllegalStateException("MixinRuntime agent is not active");
+        return agents.get(0);
     }
 
     public static void setAgents(List<MixinAgent> agents) throws IllegalAccessException {
@@ -102,36 +103,57 @@ public class MixinAgentUtils {
         System.setProperty("mixin.debug.verbose","true");
     }
 
-    public static void initAndEnableMixinAgent(){
+    /** The system loader owns the agent, even when Forge loads the mod in a different layer. */
+    @Nullable
+    public static Instrumentation findInstrumentation() {
+        if (System.getProperty("mixinruntime.agent.mode") == null) return null;
+        try {
+            Class<?> agent = Class.forName("cn.ksmcbrigade.mr.agent.MixinRuntimeAgent",
+                    false, ClassLoader.getSystemClassLoader());
+            return (Instrumentation) agent.getMethod("getInstrumentation").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot access the MixinRuntime agent", e);
+        }
+    }
+
+    public static void initAndEnableMixinAgent() {
+        Instrumentation inst = findInstrumentation();
+        if (inst == null) throw new IllegalStateException("MixinRuntime agent is not active");
+        initAndEnableMixinAgent(inst);
+    }
+
+    public static void initAndEnableMixinAgent(Instrumentation inst) {
 
         setSystemConfigs();
 
         try {
-            List<MixinAgent> agentList = MixinAgentUtils.getAgents();
-
             MixinService service = MixinServiceUtils.getMixinService();
             if(MixinServiceUtils.getServiceDirect(service)==null){
                 MixinServiceUtils.setService(service,new MixinServiceModLauncher());
             }
             if(MixinServiceUtils.getGlobalServiceDirect(service)==null){
-                if(Launcher.INSTANCE==null) Launcher.main(ManagementFactory.getRuntimeMXBean().getInputArguments().toArray(new String[0]));
+                if (Launcher.INSTANCE == null) {
+                    throw new IllegalStateException("ModLauncher has not started");
+                }
                 MixinServiceUtils.setGlobalService(service,new Blackboard());
             }
 
-            if(MixinAgentUtils.getInst()==null){
-                try {
-                    MixinAgentUtils.setInst((Instrumentation) System.getProperties().get("inst"));
-                } catch (Exception e) {
-                    throw e;
+            // Unsafe reads of static fields do not trigger class initialisation.
+            Class.forName(MixinAgent.class.getName(), true, MixinAgent.class.getClassLoader());
+            if (getAgents().isEmpty()) {
+                // The constructor registers itself. Assign instrumentation afterwards so that
+                // ordinary byte capture and redefine do not call Mixin from inside JVMTI.
+                create();
+            }
+            if (getInst() == null) {
+                if (Boolean.getBoolean("mixin.hotSwap")) {
+                    MixinAgent.init(inst);
+                } else {
+                    setInst(inst);
                 }
             }
-
-            if(agentList.isEmpty()){
-                agentList.add(MixinAgentUtils.create());
-                MixinAgentUtils.setAgents(agentList);
-            }
         } catch (Throwable e) {
-            throw new RuntimeException("Failed to init and apply the MixinAgent.");
+            throw new RuntimeException("Failed to init and apply the MixinAgent.", e);
         }
     }
 }

@@ -1,9 +1,17 @@
 package cn.ksmcbrigade.mr.utils.mixin;
 
 import cn.ksmcbrigade.mr.utils.InstUtils;
+import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.launch.MixinLaunchPluginLegacy;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
+import org.spongepowered.asm.service.MixinService;
+import org.spongepowered.asm.transformers.MixinClassReader;
+import org.spongepowered.asm.transformers.MixinClassWriter;
 import org.spongepowered.asm.transformers.TreeTransformer;
 import org.spongepowered.tools.agent.MixinAgent;
 
@@ -31,7 +39,23 @@ public class MixinTransformerUtils {
     }
 
     public static byte[] transform(IMixinTransformer transformer,Instrumentation inst,Class<?> clazz) throws UnmodifiableClassException {
-        return transformer.transformClassBytes(clazz.getName(),clazz.getName(), InstUtils.getClassBytes(inst,clazz));
+        String name = clazz.getName();
+        byte[] bytes = InstUtils.getClassBytes(inst, clazz);
+        // Enter the active Mixin pipeline in ModLauncher's normal order (plugin,
+        // handler, processor). A direct processor call can invert that order when
+        // applying a mixin loads a helper class on the same thread.
+        if (transformer == MixinEnvironment.getCurrentEnvironment().getActiveTransformer()
+                && MixinService.getService().getBytecodeProvider() instanceof MixinLaunchPluginLegacy plugin) {
+            ClassNode node = new ClassNode();
+            new MixinClassReader(bytes, name).accept(node, ClassReader.EXPAND_FRAMES);
+            if (!plugin.processClass(ILaunchPluginService.Phase.AFTER, node, Type.getType(clazz), "mixinruntime")) {
+                return bytes;
+            }
+            ClassWriter writer = new MixinClassWriter(ClassWriter.COMPUTE_FRAMES);
+            node.accept(writer);
+            return writer.toByteArray();
+        }
+        return transformer.transformClassBytes(name, name, bytes);
     }
 
     public static byte[] transformDirect(Class<?> clazz) throws UnmodifiableClassException, InvocationTargetException, IllegalAccessException, NoSuchMethodException {

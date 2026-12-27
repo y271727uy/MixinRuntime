@@ -6,14 +6,7 @@ import cn.ksmcbrigade.mr.transformers.MixinProcessorTransformer;
 import cn.ksmcbrigade.mr.transformers.ModLauncherClassTrackerTransformer;
 import cn.ksmcbrigade.mr.transformers.debug.ModuleClassLoaderTransformer;
 import cn.ksmcbrigade.mr.utils.InstUtils;
-import com.sun.tools.attach.AgentInitializationException;
-import com.sun.tools.attach.AgentLoadException;
-import com.sun.tools.attach.AttachNotSupportedException;
-import com.sun.tools.attach.VirtualMachine;
-import cpw.mods.cl.ModuleClassLoader;
-import cpw.mods.modlauncher.TransformingClassLoader;
-import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
+import cn.ksmcbrigade.mr.transformers.compat.FastEventClassLoaderBridge;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AnnotationNode;
@@ -21,111 +14,123 @@ import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.transformer.Config;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
 import org.spongepowered.asm.service.modlauncher.ModLauncherClassTracker;
 
-import java.io.File;
-import java.io.IOException;
 import java.lang.instrument.ClassDefinition;
+import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
-import java.lang.management.ManagementFactory;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MixinUtils {
+    private static volatile ModuleClassLoaderTransformer parentTransformer;
+    private static final AtomicBoolean INSTALLING = new AtomicBoolean();
+    private static final AtomicBoolean UPDATING = new AtomicBoolean();
 
     public static void fixClassLoader(Instrumentation inst) throws Exception {
-
-        if(MixinUtils.class.getClassLoader() instanceof TransformingClassLoader loader)
-            System.getProperties().put("transforming_class_loader",loader);
-
-        inst.addTransformer(new FastEventListenerFactoryTransformer(), true);
-        inst.addTransformer(new ModuleClassLoaderTransformer(),true);
-
-        inst.addTransformer(new ModLauncherClassTrackerTransformer(),true);
-        inst.addTransformer(new MixinProcessorTransformer(),true);
-
-        //if(!FMLLoader.isProduction())inst.addTransformer(new HotMixinTransformer(),true);
-
-        inst.retransformClasses(ModuleClassLoader.class);
-
-        inst.retransformClasses(ModLauncherClassTracker.class);
-        inst.retransformClasses(Class.forName("org.spongepowered.asm.mixin.transformer.MixinProcessor"));
+        if (parentTransformer != null) return;
+        if (!INSTALLING.compareAndSet(false, true)) {
+            throw new IllegalStateException("Transformer installation already in progress");
+        }
+        try {
+            if (parentTransformer == null) installTransformers(inst);
+        } finally {
+            INSTALLING.set(false);
+        }
     }
 
-    /*
-    only for windows and jbr17.0.14(vanilla)
-    public static void applyAllowEnhancedClassRedefinition() throws IOException, AttachNotSupportedException, AgentLoadException, AgentInitializationException, InterruptedException {
-
-        File flagHook = new File("flagHook.dll");
-
-        FileUtils.writeByteArrayToFile(flagHook, IOUtils.toByteArray(Objects.requireNonNull(MixinUtils.class.getResourceAsStream("/flagHook.dll"))));
-
-        String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-        VirtualMachine vm = VirtualMachine.attach(pid);
-
-        vm.loadAgentPath(flagHook.toString());
-
-        vm.detach();
-
-        ProcessBuilder builder = new ProcessBuilder(
-                Paths.get(System.getProperty("java.home"))
-                        .resolve("bin")
-                        .resolve("jinfo")
-                        .toAbsolutePath()
-                        .toString(),
-                "-flag",
-                "+AllowEnhancedClassRedefinition",
-                pid
-        );
-        builder.inheritIO();
-        builder.start().waitFor();
-    }*/
-
-    public static Config toConfig(String configFile){return Config.create(configFile, MixinEnvironment.getCurrentEnvironment());}
-
-    public static void getMixins(String configFile) throws InvocationTargetException, NoSuchMethodException, IllegalAccessException {
-        Config config = toConfig(configFile);
-        IMixinConfig iMixinConfig = config.getConfig();
-
-        MixinConfigUtils.onSelect(iMixinConfig);
-        MixinConfigUtils.prepare(iMixinConfig,MixinAgentUtils.getFirstAgent());
-        MixinProcessorUtils.addIntoProcessor(MixinProcessorUtils.getProcessor(MixinAgentUtils.getFirstAgent()),iMixinConfig);
-
-        for (String s : MixinConfigUtils.getGlobalMixinList(iMixinConfig)) {
-            try {
-                for (Class<?> targetClass : getTargetClasses(Class.forName(s))) {
-                    Constants.LOGGER.debug("mixin utils redefining {}",targetClass);
-                    byte[] bytes = MixinTransformerUtils.transform(targetClass);
-                    //FileUtils.writeByteArrayToFile(new File(targetClass.getName()+".class"),bytes);
-                    Objects.requireNonNull(MixinAgentUtils.getInst()).redefineClasses(
-                            new ClassDefinition(
-                                    targetClass,
-                                    bytes
-                            )
-                    );
-                }
-            } catch (UnsupportedOperationException e) {
-                Constants.LOGGER.warn("Skipping runtime mixin for {} because the JVM rejected a structural redefinition", s);
-            } catch (Throwable e) {
-                Constants.LOGGER.error("Failed to apply runtime mixin {}", s, e);
+    private static void installTransformers(Instrumentation inst) throws Exception {
+        ClassLoader gameLoader = MixinUtils.class.getClassLoader();
+        FastEventClassLoaderBridge.install(gameLoader);
+        ModuleClassLoaderTransformer parent = new ModuleClassLoaderTransformer(gameLoader);
+        Class<?> processor = Class.forName("org.spongepowered.asm.mixin.transformer.MixinProcessor",
+                false, ModLauncherClassTracker.class.getClassLoader());
+        ClassFileTransformer[] transformers = {
+                parent, new FastEventListenerFactoryTransformer(),
+                new ModLauncherClassTrackerTransformer(), new MixinProcessorTransformer()
+        };
+        int installed = 0;
+        try {
+            for (ClassFileTransformer transformer : transformers) {
+                inst.addTransformer(transformer, true);
+                installed++;
+            }
+            inst.retransformClasses(ModLauncherClassTracker.class, processor);
+            parentTransformer = parent;
+        } finally {
+            if (parentTransformer == null) {
+                while (installed > 0) inst.removeTransformer(transformers[--installed]);
             }
         }
     }
 
-    public static void reapply(Class<?> mixinClass){
-        for (Class<?> targetClass : getTargetClasses(mixinClass)) {
-            try {
-                Objects.requireNonNull(MixinAgentUtils.getInst()).redefineClasses(
-                        new ClassDefinition(
-                                targetClass,
-                                MixinTransformerUtils.transform(targetClass)
-                        )
-                );
-            } catch (ClassNotFoundException | UnmodifiableClassException | UnsupportedOperationException e) {
-                Constants.LOGGER.error("Failed to redefine class: {}",targetClass);
+    public static void registerTargets(Set<String> names) {
+        ModuleClassLoaderTransformer parent = parentTransformer;
+        if (parent != null) parent.addTargets(names);
+    }
+
+    public static Config toConfig(String configFile){return Config.create(configFile, MixinEnvironment.getCurrentEnvironment());}
+
+    private static Object beginUpdate() {
+        Object processor = MixinProcessorUtils.getProcessor(MixinAgentUtils.getFirstAgent());
+        if (Thread.holdsLock(processor)) {
+            throw new IllegalStateException("Cannot update mixins from a Mixin processor callback");
+        }
+        // Waiting here can deadlock a caller that already holds a class-loading lock.
+        if (!UPDATING.compareAndSet(false, true)) {
+            throw new IllegalStateException("A runtime mixin update is already in progress");
+        }
+        return processor;
+    }
+
+    public static void getMixins(String configFile) throws InvocationTargetException, NoSuchMethodException, IllegalAccessException {
+        Object processor = beginUpdate();
+        try {
+            IMixinTransformer transformer = MixinTransformerUtils.getTransformer();
+            IMixinConfig config = Objects.requireNonNull(toConfig(configFile), configFile).getConfig();
+            if (!MixinProcessorUtils.containsConfig(processor, config)) {
+                MixinConfigUtils.onSelect(config);
+                MixinConfigUtils.prepare(config, transformer);
+                MixinConfigUtils.postInitialise(config, transformer.getExtensions());
+                MixinProcessorUtils.addIntoProcessor(processor, config);
             }
+
+            // Prepared targets already reflect side, plugin and remapping decisions. Loading
+            // every class in the global mixin set here also ran unrelated static initializers.
+            Set<String> targets = Set.copyOf(config.getTargets());
+            registerTargets(targets);
+            if (targets.isEmpty()) return;
+            Instrumentation inst = Objects.requireNonNull(MixinAgentUtils.getInst());
+            for (Class<?> target : inst.getInitiatedClasses(MixinUtils.class.getClassLoader())) {
+                if (targets.contains(target.getName())) {
+                    redefine(inst, target);
+                }
+            }
+        } finally {
+            UPDATING.set(false);
+        }
+    }
+
+    public static void reapply(Class<?> mixinClass) {
+        beginUpdate();
+        try {
+            Instrumentation inst = Objects.requireNonNull(MixinAgentUtils.getInst());
+            for (Class<?> target : getTargetClasses(mixinClass)) {
+                redefine(inst, target);
+            }
+        } finally {
+            UPDATING.set(false);
+        }
+    }
+
+    private static void redefine(Instrumentation inst, Class<?> target) {
+        try {
+            inst.redefineClasses(new ClassDefinition(target, MixinTransformerUtils.transform(target)));
+        } catch (ClassNotFoundException | UnmodifiableClassException | UnsupportedOperationException e) {
+            Constants.LOGGER.error("Failed to redefine class {}", target, e);
         }
     }
 
@@ -133,7 +138,7 @@ public class MixinUtils {
         ArrayList<Class<?>> classes = new ArrayList<>();
         for (String string : getMixinTargetsByASM(mixinClass)) {
             try {
-                classes.add(Class.forName(string));
+                classes.add(Class.forName(string.replace('/', '.'), false, mixinClass.getClassLoader()));
             }
             catch (Throwable e){
                 Constants.LOGGER.error(" Can't get the target class for the mixin class {} : {}", mixinClass, string,e);

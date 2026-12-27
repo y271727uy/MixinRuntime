@@ -10,8 +10,10 @@ import cn.ksmcbrigade.mr.transformers.util.ClassByteGetter;
 import java.lang.instrument.UnmodifiableClassException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class InstUtils {
+    private static final ThreadLocal<Boolean> CAPTURING = new ThreadLocal<>();
 
     public static List<ClassFileTransformerInfo> getTransformersInfo(Instrumentation inst, boolean retransformable){
         ArrayList<ClassFileTransformerInfo> transformerArrayList = new ArrayList<>();
@@ -50,12 +52,28 @@ public class InstUtils {
     }
 
     public static byte[] getClassBytes(Instrumentation inst,Class<?> clazz) throws UnmodifiableClassException {
-        ClassByteGetter getter = new ClassByteGetter(clazz);
-        inst.addTransformer(getter,true);
-        inst.retransformClasses(clazz);
-        while(getter.bytes==ClassByteGetter.WAITING_BYTES) Thread.yield();
-        inst.removeTransformer(getter);
-        return getter.bytes;
+        Objects.requireNonNull(clazz);
+        if (CAPTURING.get() != null) {
+            throw new IllegalStateException("Recursive bytecode capture for " + clazz.getName());
+        }
+        CAPTURING.set(true);
+        try {
+            ClassByteGetter getter = new ClassByteGetter(clazz);
+            inst.addTransformer(getter, true);
+            try {
+                // HotSpot runs transformers synchronously. A suppressed callback cannot arrive later.
+                inst.retransformClasses(clazz);
+                byte[] bytes = getter.bytes;
+                if (bytes == ClassByteGetter.WAITING_BYTES) {
+                    throw new IllegalStateException("No retransformation callback for " + clazz.getName());
+                }
+                return bytes;
+            } finally {
+                inst.removeTransformer(getter);
+            }
+        } finally {
+            CAPTURING.remove();
+        }
     }
 
     public record ClassFileTransformerInfo(ClassFileTransformer classFileTransformer,String prefix){}

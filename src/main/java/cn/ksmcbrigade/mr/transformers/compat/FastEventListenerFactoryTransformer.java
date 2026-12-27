@@ -28,8 +28,9 @@ public final class FastEventListenerFactoryTransformer implements ClassFileTrans
 
         try {
             ClassReader reader = new ClassReader(classfileBuffer);
-            ClassWriter writer = new ClassWriter(
-                    reader, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+            // The new initializer has no branches. Resolving frame types here can load
+            // more classes while the listener's class-loading lock is held.
+            ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
             boolean[] replacedInitializer = {false};
 
             reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {

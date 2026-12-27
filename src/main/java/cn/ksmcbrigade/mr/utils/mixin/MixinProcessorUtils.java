@@ -33,16 +33,33 @@ public class MixinProcessorUtils {
     }
 
     //List<MixinConfig>
-        public static void setPendingConfigs(Object processor,List<Object> configs){
+    public static void setPendingConfigs(Object processor,List<Object> configs){
         UnsafeUtils.setFieldValue(processor,"pendingConfigs",configs);
     }
 
-    public static void addIntoProcessor(Object processor,IMixinConfig config){
+    public static boolean containsConfig(Object processor, IMixinConfig config) {
         List<Object> configs = getConfigs(processor);
-        if (configs != null) {
-            configs.add(config);
+        synchronized (processor) {
+            return containsIdentity(configs, config);
         }
-        setPendingConfigs(processor,configs);
-        setConfigs(processor,configs);
+    }
+
+    private static boolean containsIdentity(List<Object> configs, IMixinConfig config) {
+        for (Object current : configs) {
+            if (current == config) return true;
+        }
+        return false;
+    }
+
+    public static void addIntoProcessor(Object processor,IMixinConfig config){
+        // applyMixins iterates configs under this monitor and clears pendingConfigs after selection.
+        // Never alias the two lists or invoke config/plugin code while publishing the new entry.
+        List<Object> configs = getConfigs(processor);
+        if (configs == null) {
+            throw new IllegalStateException("Mixin processor configs unavailable");
+        }
+        synchronized (processor) {
+            if (!containsIdentity(configs, config)) configs.add(config);
+        }
     }
 }

@@ -1,6 +1,5 @@
 package cn.ksmcbrigade.mr.utils;
 
-import com.sun.tools.attach.VirtualMachine;
 import cpw.mods.modlauncher.Launcher;
 import cpw.mods.modlauncher.ModuleLayerHandler;
 import cpw.mods.modlauncher.api.NamedPath;
@@ -12,7 +11,6 @@ import java.io.File;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.lang.management.ManagementFactory;
 import java.lang.module.ResolvedModule;
 import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Field;
@@ -188,84 +186,6 @@ public class UnsafeUtils {
         }
         return builder;
     }
-
-    private static void allowAttachSelf() {
-        System.setProperty("jdk.attach.allowAttachSelf", "true");
-
-        try {
-            Class vmClass = Class.forName("sun.tools.attach.HotSpotVirtualMachine");
-            Field allowAttachSelfField = vmClass.getDeclaredField("ALLOW_ATTACH_SELF");
-            Object base = UNSAFE.staticFieldBase(allowAttachSelfField);
-            long offset = UNSAFE.staticFieldOffset(allowAttachSelfField);
-            UNSAFE.putBoolean(base, offset, true);
-        } catch (NoSuchFieldException | ClassNotFoundException var5) {
-        }
-
-    }
-
-    public static void enableSelfAttach() {
-        try {
-            try {
-                System.setProperty("jdk.attach.allowAttachSelf", "true");
-                Field field = Class.forName("sun.tools.attach.HotSpotVirtualMachine").getDeclaredField("ALLOW_ATTACH_SELF");
-                UNSAFE.putBoolean(UNSAFE.staticFieldBase(field), UNSAFE.staticFieldOffset(field), true);
-            } catch (Exception var1) {
-                allowAttachSelf();
-            }
-
-        } catch (Exception var2) {
-            throw new RuntimeException(var2);
-        }
-    }
-
-    public static void openAttachModule() {
-        Module currentModule = UnsafeUtils.class.getModule();
-        ModuleLayer bootLayer = ModuleLayer.boot();
-        Optional attachModuleOpt = bootLayer.findModule("jdk.attach");
-        if (attachModuleOpt.isEmpty()) {
-            throw new RuntimeException("jdk.attach module not found");
-        } else {
-            Module attachModule = (Module)attachModuleOpt.get();
-
-            try {
-                MethodHandle implAddOpens = lookup.findVirtual(Module.class, "implAddOpens", MethodType.methodType(Void.TYPE, String.class, Module.class));
-                implAddOpens.invoke(attachModule, "sun.tools.attach", currentModule);
-            } catch (Throwable var6) {
-                try {
-                    Map openPackages = (Map)getFieldValue((Object)attachModule, (String)"openPackages", Map.class);
-                    if (openPackages == null) {
-                        openPackages = new HashMap();
-                        setFieldValue((Object)attachModule, (String)"openPackages", openPackages);
-                    }
-
-                    ((Set)((Map)openPackages).computeIfAbsent("sun.tools.attach", (k) -> {
-                        return new HashSet();
-                    })).add(currentModule);
-                } catch (Exception var5) {
-                    throw new RuntimeException("Failed to open module", var5);
-                }
-            }
-        }
-    }
-
-    public static void loadAgent(String path) {
-        try {
-            openAttachModule();
-            enableSelfAttach();
-            String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-            VirtualMachine vm = VirtualMachine.attach(pid);
-            if (path.startsWith("/") && !FileSystems.getDefault().getSeparator().equals("/")) {
-                path = path.substring(1);
-            }
-
-            vm.loadAgent(path);
-            vm.detach();
-        } catch (Exception var3) {
-            var3.printStackTrace();
-        }
-
-    }
-
 
     public static void coexistenceCoreAndMod() {
         List<NamedPath> found = (List)getFieldValue(ModDirTransformerDiscoverer.class, "found", List.class);

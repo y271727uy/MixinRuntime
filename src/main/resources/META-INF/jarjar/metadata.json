@@ -1,0 +1,10 @@
+{
+  "jars": [
+    {
+      "identifier": { "group": "cn.ksmcbrigade", "artifact": "mixinruntime-bootstrap" },
+      "version": { "range": "[1.0,2.0)", "artifactVersion": "1.0" },
+      "path": "META-INF/jarjar/mixinruntime-bootstrap-1.0.jar",
+      "isObfuscated": false
+    }
+  ]
+}

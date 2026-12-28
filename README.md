@@ -2,7 +2,7 @@
 
 ## 安装
 
-在 Minecraft 1.20.1、Forge 47.3.0 和 JDK 17 环境下，将 `MixinRuntime-mc1.20.1-1.0.jar` 放入实例的 `mods` 目录。无需单独安装 ForgeTurbo 或在 `mods` 中放入 Agent。
+在 Minecraft 1.20.1、Forge 47.3.0 和 JDK 17 环境下，将 `MixinRuntime-mc1.20.1-1.1.jar` 放入实例的 `mods` 目录。无需单独安装 ForgeTurbo 或在 `mods` 中放入 Agent。
 
 Forge 在加载语言提供器时发现内嵌的启动器。启动器将 `MixinRuntimeAgent.jar` 解压到游戏实例根目录，使用同一套 Java 启动短时辅助进程。辅助进程仅向启动它的父 JVM 加载自身 Jar，最多等待 30 秒。Agent 只保存 `Instrumentation`，由 Mixin 插件在游戏类加载器就绪后注册转换器。
 

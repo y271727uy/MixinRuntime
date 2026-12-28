@@ -1,7 +1,9 @@
 package cn.ksmcbrigade.mr.mixin;
 
 import cn.ksmcbrigade.mr.Constants;
-import cn.ksmcbrigade.mr.utils.ModuleUtils;
+import cpw.mods.cl.ModuleClassLoader;
+import cpw.mods.modlauncher.TransformingClassLoader;
+import org.spongepowered.asm.mixin.MixinEnvironment;
 import cn.ksmcbrigade.mr.utils.mixin.MixinAgentUtils;
 import cn.ksmcbrigade.mr.utils.mixin.MixinUtils;
 import org.objectweb.asm.tree.ClassNode;
@@ -10,6 +12,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 import java.lang.instrument.Instrumentation;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -28,7 +31,7 @@ public class MixinRuntimePlugin implements IMixinConfigPlugin {
                 Constants.LOGGER.warn("No MixinRuntime agent. Runtime mixins disabled for this launch.");
                 return;
             }
-            ModuleUtils.openAllModules();
+            openRuntimePackages(inst);
             MixinAgentUtils.initAndEnableMixinAgent(inst);
             MixinUtils.fixClassLoader(inst);
             loaded = true;
@@ -38,6 +41,21 @@ public class MixinRuntimePlugin implements IMixinConfigPlugin {
             INITIALIZING.set(false);
         }
         Constants.LOGGER.info("{} Loaded.", MixinRuntimePlugin.class.getSimpleName());
+    }
+
+    // onLoad runs under Mixin's processor monitor. Avoid walking every module pair
+    // and changing access between unrelated libraries during class selection.
+    private static void openRuntimePackages(Instrumentation inst) {
+        Set<Module> target = Set.of(MixinRuntimePlugin.class.getModule());
+        inst.redefineModule(MixinEnvironment.class.getModule(), Set.of(), Map.of(), Map.of(
+                "org.spongepowered.asm.mixin.transformer", target,
+                "org.spongepowered.asm.transformers", target,
+                "org.spongepowered.asm.service", target,
+                "org.spongepowered.tools.agent", target), Set.of(), Map.of());
+        for (Class<?> loader : List.of(ModuleClassLoader.class, TransformingClassLoader.class)) {
+            inst.redefineModule(loader.getModule(), Set.of(), Map.of(),
+                    Map.of(loader.getPackageName(), target), Set.of(), Map.of());
+        }
     }
 
     @Override

@@ -92,8 +92,8 @@ public class MixinAgentUtils {
 
     public static void setSystemConfigs(){
         if (!Boolean.getBoolean("mixinruntime.debug")) return;
-        System.setProperty("mixin.hotSwap", "true");
-        System.setProperty("mixin.debug.hotswap","true");
+        // Hot swap installs an additional transformer for every redefine. Only
+        // enable it when the launcher explicitly requested mixin.hotSwap.
         System.setProperty("mixin.debug.export", "true");
         System.setProperty("mixin.dumpTargetOnFailure", "true");
         System.setProperty("mixin.debug","true");

@@ -1,5 +1,6 @@
 package cn.ksmcbrigade.mr.transformers.compat;
 
+import cn.ksmcbrigade.mr.transformers.TransformFailures;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -9,6 +10,7 @@ import org.objectweb.asm.Type;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
+import java.util.function.BooleanSupplier;
 
 public final class FastEventListenerFactoryTransformer implements ClassFileTransformer {
 
@@ -19,10 +21,20 @@ public final class FastEventListenerFactoryTransformer implements ClassFileTrans
             "net/minecraftforge/eventbus/api/IEventListener";
     private static final String EVENT = "net/minecraftforge/eventbus/api/Event";
 
+    private final BooleanSupplier enabled;
+
+    public FastEventListenerFactoryTransformer() {
+        this(() -> true);
+    }
+
+    public FastEventListenerFactoryTransformer(BooleanSupplier enabled) {
+        this.enabled = enabled == null ? () -> true : enabled;
+    }
+
     @Override
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                             ProtectionDomain protectionDomain, byte[] classfileBuffer) {
-        if (!TARGET_CLASS.equals(className) || classfileBuffer == null) {
+        if (!enabled.getAsBoolean() || !TARGET_CLASS.equals(className) || classfileBuffer == null) {
             return null;
         }
 
@@ -57,11 +69,9 @@ public final class FastEventListenerFactoryTransformer implements ClassFileTrans
                 throw new IllegalStateException("FastEvent constants initializer was not found");
             }
 
-            System.out.println("[MixinRuntime] Fixed FastEvent listener method lookup");
             return writer.toByteArray();
         } catch (Throwable e) {
-            System.err.println("[MixinRuntime] Failed to fix FastEvent listener method lookup");
-            e.printStackTrace(System.err);
+            TransformFailures.record(className, e);
             return null;
         }
     }

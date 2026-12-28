@@ -10,9 +10,7 @@ public class ModLauncherClassTrackerTransformer implements ClassFileTransformer 
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                             ProtectionDomain protectionDomain, byte[] classfileBuffer) {
         if (className != null && classfileBuffer != null &&
-                className.startsWith("org/spongepowered/asm/service/modlauncher/ModLauncherClassTracker")) {
-
-            System.out.println("[MixinRuntimeAgent] Fixing " + className);
+                className.equals("org/spongepowered/asm/service/modlauncher/ModLauncherClassTracker")) {
 
             try {
                 ClassReader reader = new ClassReader(classfileBuffer);
@@ -24,8 +22,6 @@ public class ModLauncherClassTrackerTransformer implements ClassFileTransformer 
                                                      String signature, String[] exceptions) {
                         if (name.equals("handlesClass") &&
                                 descriptor.equals("(Lorg/objectweb/asm/Type;ZLjava/lang/String;)Ljava/util/EnumSet;")) {
-
-                            System.out.println("[MixinRuntimeAgent] Replacing handlesClass method");
 
                             MethodVisitor mv = cv.visitMethod(access, name, descriptor, signature, exceptions);
                             mv.visitCode();
@@ -40,8 +36,6 @@ public class ModLauncherClassTrackerTransformer implements ClassFileTransformer 
                             return null;
                         }
                         else if(name.equals("isClassLoaded")){
-                            System.out.println("[MixinRuntimeAgent] Replacing isClassLoaded method");
-
                             MethodVisitor mv = cv.visitMethod(access, name, descriptor, signature, exceptions);
                             mv.visitCode();
                             mv.visitInsn(Opcodes.ICONST_0);
@@ -59,10 +53,9 @@ public class ModLauncherClassTrackerTransformer implements ClassFileTransformer 
                 return writer.toByteArray();
 
             } catch (Throwable e) {
-                System.err.println("[MixinRuntimeAgent] Error transforming class:");
-                e.printStackTrace();
+                TransformFailures.record(className, e);
             }
         }
-        return classfileBuffer;
+        return null;
     }
 }

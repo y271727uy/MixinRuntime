@@ -12,8 +12,6 @@ public class MixinProcessorTransformer implements ClassFileTransformer {
         if (className != null && classfileBuffer != null &&
                 className.equals("org/spongepowered/asm/mixin/transformer/MixinProcessor")) {
 
-            System.out.println("[MixinRuntimeAgent] Fixing " + className);
-
             try {
                 ClassReader reader = new ClassReader(classfileBuffer);
                 // The removed throw sequence has an empty input stack and the following
@@ -125,10 +123,9 @@ public class MixinProcessorTransformer implements ClassFileTransformer {
                 return writer.toByteArray();
 
             } catch (Throwable e) {
-                System.err.println("[MixinRuntimeAgent] Error transforming class:");
-                e.printStackTrace();
+                TransformFailures.record(className, e);
             }
         }
-        return classfileBuffer;
+        return null;
     }
 }

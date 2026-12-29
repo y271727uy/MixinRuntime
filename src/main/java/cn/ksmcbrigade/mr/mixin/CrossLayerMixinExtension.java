@@ -10,7 +10,6 @@ import org.spongepowered.asm.mixin.transformer.ext.ITargetClassContext;
 import org.objectweb.asm.tree.ClassNode;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.Iterator;
 import java.util.SortedSet;
 import java.util.function.Predicate;
@@ -24,7 +23,6 @@ public final class CrossLayerMixinExtension implements IExtension {
     private final Predicate<String> isParentTarget;
     private final CrossLayerPolicy policy;
     private final Field mixinsField;
-    private final Method getClassBytesMethod;
 
     public CrossLayerMixinExtension(Predicate<String> isParentTarget, CrossLayerPolicy policy)
             throws ReflectiveOperationException {
@@ -35,10 +33,6 @@ public final class CrossLayerMixinExtension implements IExtension {
                 "org.spongepowered.asm.mixin.transformer.TargetClassContext", false, mixinLoader);
         this.mixinsField = targetContextClass.getDeclaredField("mixins");
         this.mixinsField.setAccessible(true);
-        Class<?> mixinInfoClass = Class.forName(
-                "org.spongepowered.asm.mixin.transformer.MixinInfo", false, mixinLoader);
-        this.getClassBytesMethod = mixinInfoClass.getDeclaredMethod("getClassBytes");
-        this.getClassBytesMethod.setAccessible(true);
     }
 
     @Override
@@ -62,7 +56,7 @@ public final class CrossLayerMixinExtension implements IExtension {
             while (iterator.hasNext()) {
                 IMixinInfo info = iterator.next();
                 String mixinClass = info.getClassName();
-                CrossLayerPolicy.Decision decision = policy.evaluate(mixinClass, () -> readBytes(info, mixinClass));
+                CrossLayerPolicy.Decision decision = policy.evaluate(info);
                 if (!decision.isAllowed()) {
                     iterator.remove();
                     policy.recordBlocked(mixinClass, targetName, decision);
@@ -70,15 +64,6 @@ public final class CrossLayerMixinExtension implements IExtension {
             }
         } catch (ReflectiveOperationException e) {
             TransformFailures.record(targetName, e);
-        }
-    }
-
-    private byte[] readBytes(IMixinInfo info, String mixinClass) {
-        try {
-            return (byte[]) getClassBytesMethod.invoke(info);
-        } catch (ReflectiveOperationException e) {
-            TransformFailures.record(mixinClass, e);
-            return null;
         }
     }
 

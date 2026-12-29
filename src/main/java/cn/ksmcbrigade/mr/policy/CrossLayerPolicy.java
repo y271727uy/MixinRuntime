@@ -1,13 +1,13 @@
 package cn.ksmcbrigade.mr.policy;
 
 import cn.ksmcbrigade.mr.Constants;
+import cn.ksmcbrigade.mr.transformers.TransformFailures;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.minecraftforge.fml.loading.FMLPaths;
-import org.objectweb.asm.AnnotationVisitor;
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AnnotationNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +45,8 @@ public final class CrossLayerPolicy {
         DENIED_BY_CONFIG,
         ALLOWED_BY_CONFIG,
         ALLOWED_BY_ANNOTATION,
-        DENIED_BY_DEFAULT;
+        DENIED_BY_DEFAULT,
+        DENIED_UNREADABLE;
 
         public boolean isAllowed() {
             return this == RUNTIME_API || this == ALLOWED_BY_CONFIG || this == ALLOWED_BY_ANNOTATION;
@@ -188,7 +189,13 @@ public final class CrossLayerPolicy {
         }
     }
 
-    public Decision evaluate(String mixinClassName, Supplier<byte[]> classBytesSupplier) {
+    public Decision evaluate(IMixinInfo info) {
+        // IMixinInfo.getClassBytes() always throws in Mixin 0.8.x. The class node is a
+        // copy of the tree Mixin already holds, so reading it loads no classes.
+        return evaluate(info.getClassName(), () -> info.getClassNode(0));
+    }
+
+    public Decision evaluate(String mixinClassName, Supplier<ClassNode> classNodeSupplier) {
         String normalized = normalize(mixinClassName);
         Decision decision;
         if (runtimeAllowed.contains(normalized)) {
@@ -197,10 +204,8 @@ public final class CrossLayerPolicy {
             decision = Decision.DENIED_BY_CONFIG;
         } else if (allow.contains(normalized)) {
             decision = Decision.ALLOWED_BY_CONFIG;
-        } else if (hasCrossLayerAnnotation(normalized, classBytesSupplier)) {
-            decision = Decision.ALLOWED_BY_ANNOTATION;
         } else {
-            decision = Decision.DENIED_BY_DEFAULT;
+            decision = evaluateAnnotation(normalized, classNodeSupplier);
         }
         if (decision.isAllowed() && normalized.startsWith(FAST_EVENT_PREFIX)) {
             markFastEventApproved();
@@ -208,30 +213,28 @@ public final class CrossLayerPolicy {
         return decision;
     }
 
-    private boolean hasCrossLayerAnnotation(String normalizedName, Supplier<byte[]> classBytesSupplier) {
-        Boolean cached = annotationCache.get(normalizedName);
-        if (cached != null) return cached;
-        if (classBytesSupplier == null) return false;
-        byte[] bytes = classBytesSupplier.get();
-        if (bytes == null || bytes.length == 0) return false;
-        boolean found = scanCrossLayerAnnotation(bytes);
-        annotationCache.put(normalizedName, found);
-        return found;
+    private Decision evaluateAnnotation(String normalizedName, Supplier<ClassNode> classNodeSupplier) {
+        Boolean found = annotationCache.get(normalizedName);
+        if (found == null) {
+            try {
+                found = hasCrossLayerAnnotation(classNodeSupplier.get());
+            } catch (RuntimeException e) {
+                // An unreadable mixin stays blocked, but must not look like a missing annotation.
+                TransformFailures.record(normalizedName, e);
+                return Decision.DENIED_UNREADABLE;
+            }
+            annotationCache.put(normalizedName, found);
+        }
+        return found ? Decision.ALLOWED_BY_ANNOTATION : Decision.DENIED_BY_DEFAULT;
     }
 
-    public static boolean scanCrossLayerAnnotation(byte[] classBytes) {
-        boolean[] found = {false};
-        ClassReader reader = new ClassReader(classBytes);
-        reader.accept(new ClassVisitor(Opcodes.ASM9) {
-            @Override
-            public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
-                if (!visible && CROSS_LAYER_DESC.equals(descriptor)) {
-                    found[0] = true;
-                }
-                return null;
-            }
-        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        return found[0];
+    /** {@code @CrossLayer} has CLASS retention, so it is only stored as an invisible annotation. */
+    public static boolean hasCrossLayerAnnotation(ClassNode mixin) {
+        if (mixin.invisibleAnnotations == null) return false;
+        for (AnnotationNode annotation : mixin.invisibleAnnotations) {
+            if (CROSS_LAYER_DESC.equals(annotation.desc)) return true;
+        }
+        return false;
     }
 
     private void markFastEventApproved() {
@@ -276,6 +279,10 @@ public final class CrossLayerPolicy {
             Constants.LOGGER.warn(
                     "Blocked cross-layer mixin {} targeting {} (explicitly denied in {}). Remove it from \"deny\" to allow.",
                     entry.mixinClass, entry.targetClass, configPath);
+        } else if (entry.decision == Decision.DENIED_UNREADABLE) {
+            Constants.LOGGER.warn(
+                    "Blocked cross-layer mixin {} targeting {} (could not read its annotations). Add \"{}\" to \"allow\" in {} to bypass the check.",
+                    entry.mixinClass, entry.targetClass, entry.mixinClass, configPath);
         } else {
             Constants.LOGGER.warn(
                     "Blocked cross-layer mixin {} targeting {} (not whitelisted). Add @CrossLayer to the mixin or add \"{}\" to \"allow\" in {}.",

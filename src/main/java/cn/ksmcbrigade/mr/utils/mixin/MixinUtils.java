@@ -33,6 +33,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MixinUtils {
     private static volatile ModuleClassLoaderTransformer parentTransformer;
     private static volatile CrossLayerPolicy crossLayerPolicy;
+    private static final List<String> CALLBACK_CLASSES = List.of(
+            "cn.ksmcbrigade.mr.transformers.TransformFailures",
+            "cn.ksmcbrigade.mr.transformers.TransformFailures$Failure",
+            "cn.ksmcbrigade.mr.policy.CrossLayerPolicy$Decision",
+            "cn.ksmcbrigade.mr.policy.CrossLayerPolicy$BlockedEntry",
+            "cn.ksmcbrigade.mr.transformers.compat.FastEventClassLoaderBridge");
     private static final AtomicBoolean INSTALLING = new AtomicBoolean();
     private static final AtomicBoolean UPDATING = new AtomicBoolean();
 
@@ -48,8 +54,18 @@ public class MixinUtils {
         }
     }
 
+    /**
+     * Load everything the callbacks touch only on rare paths. A first load inside a parent
+     * defineClass callback, or under Mixin's monitor, needs the GAME loader and the Mixin
+     * pipeline while holding a lock that another thread in that pipeline can be waiting for.
+     */
+    private static void preloadCallbackClasses(ClassLoader gameLoader) throws ClassNotFoundException {
+        for (String name : CALLBACK_CLASSES) Class.forName(name, true, gameLoader);
+    }
+
     private static void installTransformers(Instrumentation inst) throws Exception {
         ClassLoader gameLoader = MixinUtils.class.getClassLoader();
+        preloadCallbackClasses(gameLoader);
         CrossLayerPolicy policy = CrossLayerPolicy.loadDefault();
         policy.setOnFastEventApproved(() -> FastEventClassLoaderBridge.install(inst, gameLoader));
 
@@ -114,7 +130,7 @@ public class MixinUtils {
             }
             for (IMixinInfo info : infos) {
                 String mixinClass = info.getClassName();
-                CrossLayerPolicy.Decision decision = policy.evaluate(mixinClass, () -> readMixinBytes(info, mixinClass));
+                CrossLayerPolicy.Decision decision = policy.evaluate(info);
                 if (decision.isAllowed()) {
                     anyAllowed = true;
                 } else {
@@ -123,15 +139,6 @@ public class MixinUtils {
             }
         }
         return anyAllowed;
-    }
-
-    private static byte[] readMixinBytes(IMixinInfo info, String mixinClass) {
-        try {
-            return MixinConfigUtils.getMixinBytes(info);
-        } catch (ReflectiveOperationException e) {
-            TransformFailures.record(mixinClass, e);
-            return null;
-        }
     }
 
     public static void onModInitialized() {

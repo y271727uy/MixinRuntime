@@ -20,7 +20,6 @@ import java.util.Set;
 public class MixinConfigUtils {
     private static volatile Field mixinMappingField;
     private static volatile Field preparedMixinsField;
-    private static volatile Method mixinBytesMethod;
     public static Map<String,Object> getDecorations(IMixinConfig iMixinConfig){
         return UnsafeUtils.getFieldValue(iMixinConfig,"decorations",Map.class);
     }
@@ -100,15 +99,5 @@ public class MixinConfigUtils {
         }
         List<IMixinInfo> mixins = (List<IMixinInfo>) field.get(mixinConfig);
         return mixins == null ? List.of() : new ArrayList<>(mixins);
-    }
-
-    public static byte[] getMixinBytes(IMixinInfo info) throws ReflectiveOperationException {
-        Method method = mixinBytesMethod;
-        if (method == null) {
-            method = info.getClass().getDeclaredMethod("getClassBytes");
-            method.setAccessible(true);
-            mixinBytesMethod = method;
-        }
-        return (byte[]) method.invoke(info);
     }
 }
